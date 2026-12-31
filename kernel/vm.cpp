@@ -480,6 +480,20 @@ uint64_t find_free_run_high_locked(uint64_t from, uint64_t to, uint64_t n, uint6
   return UINT64_MAX;
 }
 
+// Blink's Oilpan cage asks for 32 GiB after Chromium's V8 partial sandbox. The sandbox
+// reservations that reach here are 128 GiB and larger. Keep one 32 GiB run free while
+// such a sandbox is placed, so the later cage can still be reserved.
+constexpr uint64_t kMacSandbox = 128ull << 30;
+constexpr uint64_t kMacOilpan = 32ull << 30;
+
+bool oilpan_run_free_locked() {
+  const uint64_t n = kMacOilpan / kPage;
+  const uint64_t step = (16ull << 30) / kPage;  // Oilpan's cage is 16 GiB aligned
+  const uint64_t top = g_guest_hi / kPage;
+  const uint64_t from = kGuestLo / kPage;
+  return find_free_run_locked(from, top, n, step, /*claim=*/false) != UINT64_MAX;
+}
+
 uint64_t allocate(uint64_t len, uint64_t hint, uint64_t align, bool heap) {
   if (len == 0 || len > UINT64_MAX - (kPage - 1)) return 0;
   uint64_t n = round_up(len) / kPage;
@@ -489,6 +503,8 @@ uint64_t allocate(uint64_t len, uint64_t hint, uint64_t align, bool heap) {
   if ((align & (align - 1)) != 0 || align >= g_guest_hi) return 0;
   uint64_t step = align / kPage;
   Guard g;
+  const bool preserve_oilpan = identity::mac() && g_guest_hi >= kGuestHiMacFallback && !heap &&
+                               round_up(len) >= kMacSandbox && oilpan_run_free_locked();
   auto search_any = [&](uint64_t from, uint64_t to) -> uint64_t {
     return find_free_run_locked(from, to, n, step);
   };
@@ -540,6 +556,10 @@ uint64_t allocate(uint64_t len, uint64_t hint, uint64_t align, bool heap) {
   if (r == UINT64_MAX && h > bottom) r = search(bottom, h + n < top ? h + n : top);
   if (r == UINT64_MAX && avoid_heap) r = search_any(bottom, top);
   if (r == UINT64_MAX) return 0;
+  if (preserve_oilpan && !oilpan_run_free_locked()) {
+    set_range(r / kPage, n, false);
+    return 0;
+  }
   if (cur) {
     uint64_t end_p = r / kPage + n;
     if (end_p >= h && end_p <= pref_hi) *cur = end_p;
@@ -694,7 +714,13 @@ static int map_region(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t 
     }
   }
   bool claimed = false;
+  bool had_oilpan = false;
   if (flags & 1) {  // VM_FLAGS_ANYWHERE
+    if (identity::mac() && g_guest_hi >= kGuestHiMacFallback && prot == PROT_NONE &&
+        len >= kMacSandbox) {
+      Guard g;
+      had_oilpan = oilpan_run_free_locked();
+    }
     const bool heap = is_heap_tag(flags >> 24);
     if (heap) {
       if (identity::mac() && !heap_fits_range(len, align)) {
@@ -762,6 +788,17 @@ static int map_region(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t 
     }
     if (!addr) return 3;  // KERN_NO_SPACE
     claimed = true;
+    if (had_oilpan) {
+      bool keep = false;
+      {
+        Guard g;
+        keep = oilpan_run_free_locked();
+      }
+      if (!keep) {
+        mark(addr, len, false);
+        return 3;  // KERN_NO_SPACE: V8 retries a smaller partial sandbox
+      }
+    }
   } else if (addr < guest_lo() || (addr & (kPage - 1)) || (addr & mask)) {
     return 1;  // KERN_INVALID_ADDRESS
   } else if (!range_in_guest(addr, len)) {

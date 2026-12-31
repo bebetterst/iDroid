@@ -540,6 +540,40 @@ int main() {
           if (kr_pa[i] == 0) vm::deallocate(pa[i], 16 * kGiB);
       }
 
+      // Feishu jsruntime (Chromium 147) on 320 GiB: after the low cages, about 144 GiB
+      // remains. A ~132 GiB partial sandbox fits, but leaves no 32 GiB Oilpan run, and
+      // the process dies in CagedHeap reservation. Refuse that sandbox so the next,
+      // smaller try still leaves the cage. BSD mmap places through vm::allocate().
+      uint64_t feishu_partial = 0, feishu_oilpan = 0;
+      int kr_feishu_map = 0, kr_feishu_oilpan = 0;
+      bool feishu_ok = true;
+      if (hi == vm::kGuestHiMac) {
+        const uint64_t hole_lo = 0x2c00000000ull;
+        std::vector<uint64_t> held;
+        for (uint64_t a = vm::kGuestLo; a + kGiB <= hole_lo; a += kGiB) {
+          if (vm::is_free(a, kGiB)) {
+            vm::mark(a, kGiB, true);
+            held.push_back(a);
+          }
+        }
+        const uint64_t sandbox_len = 0x20ffffc000ull;
+        const uint64_t refused = vm::allocate(sandbox_len, 0, vm::kPage, false);
+        uint64_t mapped = 0;
+        kr_feishu_map = vm::map_anon(&mapped, sandbox_len, 0, 1 /*ANYWHERE*/, PROT_NONE);
+        feishu_partial = vm::allocate(96 * kGiB, 0, vm::kPage, false);
+        feishu_oilpan = 0;
+        kr_feishu_oilpan = vm::map_anon(&feishu_oilpan, 32 * kGiB, mask16g, 1 /*ANYWHERE*/, PROT_NONE);
+        feishu_ok = refused == 0 && kr_feishu_map == 3 && feishu_partial != 0 &&
+                    kr_feishu_oilpan == 0 && (feishu_oilpan & mask16g) == 0 &&
+                    feishu_oilpan + 32 * kGiB <= hi;
+        if (kr_feishu_oilpan == 0) vm::deallocate(feishu_oilpan, 32 * kGiB);
+        if (feishu_partial) vm::mark(feishu_partial, vm::round_up(96 * kGiB), false);
+        if (kr_feishu_map == 0) vm::deallocate(mapped, sandbox_len);
+        if (refused) vm::mark(refused, vm::round_up(sandbox_len), false);
+        for (uint64_t a : held) vm::mark(a, kGiB, false);
+        ok = ok && feishu_ok;
+      }
+
       // Fill [kGuestLo, kDefaultRangeEnd): small non-heap spills above kHeapRangeHi (skipping
       // [kDefaultRangeEnd, kHeapRangeHi)), while heap-tagged stays in [kHeapRangeLo, kHeapRangeHi).
       vm::mark(vm::kGuestLo, vm::kDefaultRangeEnd - vm::kGuestLo, true);
@@ -609,6 +643,10 @@ int main() {
                 kr3, (unsigned long long)spill, kr4, (unsigned long long)heap_a, kr5,
                 (unsigned long long)bun_min, kr6, (unsigned long long)bun_full, kr7,
                 (unsigned long long)heap_16g, kr8, (unsigned long long)heap_8g, kr9);
+        fprintf(stderr,
+                "mac_child feishu: ok=%d map=%d partial=%#llx oilpan_kr=%d oilpan=%#llx\n",
+                feishu_ok ? 1 : 0, kr_feishu_map, (unsigned long long)feishu_partial,
+                kr_feishu_oilpan, (unsigned long long)feishu_oilpan);
       }
 
       _exit(ok ? 0 : 1);
