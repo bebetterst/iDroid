@@ -133,6 +133,12 @@ bool fault_is_protection(int si_code, uint64_t addr);
 // Atomically checks that page-aligned [addr, addr+round_up(len)) is free in the guest
 // range and marks it used under the allocator lock; false if invalid or any page is used.
 bool claim_if_free(uint64_t addr, uint64_t len);
+// As claim_if_free. When preserve_oilpan is set and a 32 GiB Oilpan run was free in
+// [kHeapRangeHi, g_guest_hi), the claim is rolled back unless that run remains.
+bool claim_reservation(uint64_t addr, uint64_t len, bool preserve_oilpan);
+// True for an anonymous PROT_NONE non-heap reservation of 128 GiB or more on a macOS
+// guest whose address space is at least 256 GiB: V8's partial sandbox.
+bool preserve_oilpan_reservation(uint64_t len, int prot, bool heap, bool anon);
 // Guest virtual bytes currently mapped (excluding the unused PROT_NONE reservation).
 uint64_t mapped_bytes();
 
@@ -140,7 +146,8 @@ uint64_t mapped_bytes();
 // used and returns it; 0 if none. align is a power of two >= kPage. heap: a heap-tagged
 // request (malloc's, CoreServices'), whose range [kHeapRangeLo, kHeapRangeHi) is; anything
 // else is placed there only when no other free range will do, whatever its hint.
-uint64_t allocate(uint64_t len, uint64_t hint = kAllocHint, uint64_t align = kPage, bool heap = false);
+uint64_t allocate(uint64_t len, uint64_t hint = kAllocHint, uint64_t align = kPage, bool heap = false,
+                  bool preserve_oilpan = false);
 
 // Returns a range to PROT_NONE reservation and marks it free.
 void release(uint64_t addr, uint64_t len);
