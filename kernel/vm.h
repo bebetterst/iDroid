@@ -136,8 +136,8 @@ bool claim_if_free(uint64_t addr, uint64_t len);
 // As claim_if_free. When preserve_oilpan is set and a 32 GiB Oilpan run was free in
 // [kHeapRangeHi, g_guest_hi), the claim is rolled back unless that run remains.
 bool claim_reservation(uint64_t addr, uint64_t len, bool preserve_oilpan);
-// True for an anonymous PROT_NONE non-heap reservation of 128 GiB or more on a macOS
-// guest whose address space is at least 256 GiB: V8's partial sandbox.
+// True for a guest anonymous PROT_NONE non-heap reservation of 128 GiB or more on a
+// macOS guest whose address space is at least 256 GiB: V8's partial sandbox.
 bool preserve_oilpan_reservation(uint64_t len, int prot, bool heap, bool anon);
 // Guest virtual bytes currently mapped (excluding the unused PROT_NONE reservation).
 uint64_t mapped_bytes();
@@ -155,6 +155,9 @@ void release(uint64_t addr, uint64_t len);
 // mach_vm_allocate / mach_vm_map of anonymous memory. *addr in/out; flags are VM_FLAGS_*
 // (ANYWHERE 0x1, OVERWRITE 0x4000); mask is the alignment mask. Returns a kern_return_t.
 int map_anon(uint64_t* addr, uint64_t size, uint64_t mask, uint32_t flags, int prot);
+// As map_anon, but for an internal placeholder that a memory object or remap replaces.
+// Placement stays the same; the Oilpan reservation guard does not apply.
+int map_placeholder(uint64_t* addr, uint64_t size, uint64_t mask, uint32_t flags, int prot);
 // As map_anon, but install an already populated, page-aligned host mapping
 // with protection prot in one move. The caller still owns it on failure.
 int map_staged(uint64_t* addr, uint64_t len, uint64_t mask, uint32_t flags, int prot, void* staged);

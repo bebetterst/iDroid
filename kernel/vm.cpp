@@ -724,7 +724,8 @@ uint64_t allocate_folded_mac(uint64_t len, uint64_t align, uint64_t raw_hint,
 }  // namespace
 
 static int map_region(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t flags, int prot,
-                      void* staged, PrepareMapping prepare = nullptr, void* context = nullptr) {
+                      void* staged, PrepareMapping prepare = nullptr, void* context = nullptr,
+                      bool guest_anon = false) {
   if (size == 0 || size > UINT64_MAX - (kPage - 1)) return 4;  // KERN_INVALID_ARGUMENT
   uint64_t len = round_up(size);
   if (!len) return 4;
@@ -741,7 +742,7 @@ static int map_region(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t 
   bool claimed = false;
   if (flags & 1) {  // VM_FLAGS_ANYWHERE
     const bool heap = is_heap_tag(flags >> 24);
-    const bool preserve_oilpan = preserve_oilpan_reservation(len, prot, heap, true);
+    const bool preserve_oilpan = guest_anon && preserve_oilpan_reservation(len, prot, heap, true);
     if (heap) {
       if (identity::mac() && !heap_fits_range(len, align)) {
         // On macOS, heap-tagged reservations whose size or alignment can never fit in
@@ -844,9 +845,13 @@ static int map_region(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t 
 }
 
 int map_anon(uint64_t* addr, uint64_t size, uint64_t mask, uint32_t flags, int prot) {
-  const int kr = map_region(addr, size, mask, flags, prot, nullptr);
+  const int kr = map_region(addr, size, mask, flags, prot, nullptr, nullptr, nullptr, true);
   if (kr == 0 && prot == (PROT_READ | PROT_WRITE)) memobj::note_fresh(*addr, size);
   return kr;
+}
+
+int map_placeholder(uint64_t* addr, uint64_t size, uint64_t mask, uint32_t flags, int prot) {
+  return map_region(addr, size, mask, flags, prot, nullptr);
 }
 
 int map_staged(uint64_t* addr, uint64_t len, uint64_t mask, uint32_t flags, int prot, void* staged) {
